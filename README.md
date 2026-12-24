@@ -2,7 +2,7 @@
 
 > **Disclaimer:** *This is a research prototype and is not a certified road inspection.*
 
-Binary road-surface image classifier (`"damaged"` vs. `"undamaged"`) built with **PyTorch**, tuned with **Optuna (25 trials)**, tracked remotely on **Databricks MLflow**, backed by **Databricks Unity Catalog Volumes** for output storage, and served through a **FastAPI** web application deployable via Docker to **Hugging Face Spaces**.
+Binary road-surface image classifier (`"damaged"` vs. `"undamaged"`) built with **PyTorch**, tuned with **Optuna (25 trials)**, tracked remotely on **Databricks MLflow**, backed by **Databricks Unity Catalog Volumes** for output storage, and served through a **FastAPI** web application.
 
 - **GitHub Repository**: https://github.com/Umama2007/P4AI-3RD
 - **Databricks MLflow & Unity Catalog Volume**: `/Users/2025ai264@student.uet.edu.pk/road-damage-classifier` | `/Volumes/workspace/default/road_damage/`
@@ -173,40 +173,23 @@ Evaluated once on the `300`-image held-out test set (`181` undamaged, `119` dama
 
 ---
 
-## 6. Public Publishing & Deployment Commands (GitHub + Hugging Face Spaces)
+## 6. Running the Web App & Deployment Architecture Notes
 
-### Push to Public GitHub (`Umama2007/road-damage-classifier`)
+### Running the FastAPI Web App Locally
+
+Ensure `./outputs/` has been populated (`python -m src.sync_outputs --action download`), then start Uvicorn:
 
 ```powershell
-gh auth login -h github.com
-gh repo create Umama2007/road-damage-classifier --public --source=. --remote=origin --push
+.\.venv\Scripts\activate
+uvicorn app.main:app --host 127.0.0.1 --port 7860
 ```
 
-### Deploy Public Web App (Render Free Tier, Railway, or Hugging Face Spaces PRO)
-
-Because Hugging Face Spaces now requires a paid **PRO** subscription to host Docker/Gradio CPU containers (`402 Payment Required` on free accounts), this repository includes ready-to-deploy configurations for **Render (Free Tier)**, **Railway**, and **Hugging Face Spaces**:
-
-1. **Render (100% Free Docker Web Service via [`render.yaml`](render.yaml))**:
-   - Open https://dashboard.render.com -> **New +** -> **Blueprint** (or **Web Service**) and select `Umama2007/P4AI-3RD`.
-   - Choose the **Free** plan and enter `DATABRICKS_HOST`, `DATABRICKS_TOKEN`, and `DATABRICKS_USER` (`CATALOG=workspace`, `SCHEMA=default`, `VOLUME=road_damage` are pre-filled in `render.yaml`).
-   - On container boot, [`app/inference.py`](app/inference.py) automatically downloads the logged MLflow model from Databricks into `/app/outputs/` and serves the app at `https://road-damage-classifier-<id>.onrender.com`.
-2. **Railway (via [`railway.json`](railway.json) and installed `railway` CLI)**:
-   ```powershell
-   railway login
-   railway init
-   railway up
-   railway domain
-   ```
-3. **Hugging Face Spaces (if using a PRO account)**:
-   ```powershell
-   .\.venv\Scripts\activate
-   python scripts/deploy_hf_space.py --space-name road-damage-classifier
-   ```
+Open `http://127.0.0.1:7860` to upload `.jpg`/`.png` road photos (up to `10 MB`) and inspect the predicted label, softmax confidence, and research-prototype notice.
 
 ### Why Vercel Serverless Is Unsuitable for the PyTorch Backend
 - **Bundle Size Limit**: Vercel AWS Lambda serverless functions enforce a strict **250 MB unzipped deployment bundle limit**, whereas CPU `torch` + `torchvision` + scientific dependencies + a `45 MB` `ResNet18` checkpoint exceed **450–600 MB**.
 - **Cold-Start Deserialization**: Ephemeral serverless invocations tear down between requests, forcing repeated `45 MB` weight loads into RAM and multi-second cold starts instead of loading weights **once at process startup** (`FastAPI lifespan`).
-- **Persistent Container Fit**: Container hosts like **Hugging Face Spaces (Docker)**, **Render**, or **Railway** keep the Uvicorn worker warm in memory on port `7860` with zero bundle-size failure. (If a Vercel frontend is ever used, it should only host static HTML/JS calling the Hugging Face Spaces `/predict` URL.)
+- **Persistent Process Fit**: Container/VM services that keep a persistent Python worker warm in memory (such as Render, Railway, or Hugging Face Spaces) avoid serverless bundle limits and load model weights once at startup.
 
 ---
 
