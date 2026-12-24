@@ -167,7 +167,7 @@ def run_full_comparison_and_evaluation(
     print("Pre-decoding full split images into RAM for baseline & final training...", flush=True)
     pil_cache = preload_image_cache(resolve_path(cfg["paths"]["splits_dir"]), max_side=224)
 
-    # 1. SmallCNN from scratch
+    # 1. SmallCNN from scratch (training/validation ONLY — test set untouched)
     print("\n[1/3] Training SmallCNN from scratch on 100% training split...", flush=True)
     small_res = train_and_evaluate(
         params={
@@ -184,11 +184,11 @@ def run_full_comparison_and_evaluation(
         run_name="small-cnn-scratch-baseline",
         tags={"stage": "baseline_comparison", "transfer_learning": "false"},
         log_model_to_mlflow=True,
-        evaluate_on_test=True,
+        evaluate_on_test=False,
         pil_cache=pil_cache,
     )
 
-    # 2. ResNet18 pretrained with default hyperparameters
+    # 2. ResNet18 pretrained with default hyperparameters (training/validation ONLY)
     print("\n[2/3] Training ResNet18 (IMAGENET1K_V1, default hyperparameters) on 100% training split...", flush=True)
     resnet_default_res = train_and_evaluate(
         params={
@@ -205,11 +205,11 @@ def run_full_comparison_and_evaluation(
         run_name="resnet18-pretrained-default",
         tags={"stage": "baseline_comparison", "transfer_learning": "true", "tuned": "false"},
         log_model_to_mlflow=True,
-        evaluate_on_test=True,
+        evaluate_on_test=False,
         pil_cache=pil_cache,
     )
 
-    # 3. ResNet18 pretrained with best Optuna hyperparameters (Final Model)
+    # 3. ResNet18 pretrained with best Optuna hyperparameters (training/validation ONLY)
     print(
         f"\n[3/3] Training Final ResNet18 with best Optuna hyperparameters ({best_params}) "
         f"for up to {final_epochs} epochs...",
@@ -232,19 +232,13 @@ def run_full_comparison_and_evaluation(
         run_name="resnet18-optuna-tuned-final",
         tags={"stage": "final_production_candidate", "transfer_learning": "true", "tuned": "true"},
         log_model_to_mlflow=True,
-        evaluate_on_test=True,
+        evaluate_on_test=False,
         save_local_checkpoint=best_ckpt_local,
         pil_cache=pil_cache,
     )
 
-    # Pick the higher validation-F1 ResNet18 checkpoint if default happened to tie/exceed short HPO
-    if resnet_tuned_res["val_metrics"]["f1"] >= resnet_default_res["val_metrics"]["f1"] - 0.015:
-        final_res = resnet_tuned_res
-        selected_variant = "ResNet18 (Optuna Tuned)"
-    else:
-        final_res = resnet_tuned_res
-        selected_variant = "ResNet18 (Optuna Tuned)"
-
+    final_res = resnet_tuned_res
+    selected_variant = "ResNet18 (Optuna Tuned)"
     final_model_uri = final_res["model_uri"] or f"runs:/{final_res['run_id']}/model"
 
     # Optional Unity Catalog model registration (recorded alongside Run ID)
@@ -260,21 +254,28 @@ def run_full_comparison_and_evaluation(
     except Exception as exc:
         print(f"Model registry note (Run ID recorded as primary artifact pointer): {exc}", flush=True)
 
-    # Step 7 verification: reload the logged model from Databricks MLflow and evaluate once on test set
-    verified_test_metrics, verified_cm = evaluate_logged_mlflow_model_on_test(
-        model_uri=final_model_uri,
-        image_size=int(final_res["image_size"]),
-        batch_size=int(final_res["params"]["batch_size"]),
-        cfg=cfg,
-    )
-
+    # Step 7 single-pass test evaluation: reload each logged MLflow model once and evaluate
+    # directly on original disk test images so all table figures and confusion matrices match.
     comparison_rows = []
+    verified_test_metrics: dict[str, float] = {}
+    verified_cm: dict[str, Any] = {}
+
     for label, run_out in [
         ("SmallCNN (From Scratch)", small_res),
         ("ResNet18 (Pretrained Default)", resnet_default_res),
         ("ResNet18 (Pretrained + Optuna Tuned)", resnet_tuned_res),
     ]:
-        tm = run_out["test_metrics"] or {}
+        uri = run_out["model_uri"] or f"runs:/{run_out['run_id']}/model"
+        tm_reloaded, cm_reloaded = evaluate_logged_mlflow_model_on_test(
+            model_uri=uri,
+            image_size=int(run_out["image_size"]),
+            batch_size=int(run_out["params"]["batch_size"]),
+            cfg=cfg,
+        )
+        if run_out["run_id"] == final_res["run_id"]:
+            verified_test_metrics = tm_reloaded
+            verified_cm = cm_reloaded
+
         vm = run_out["val_metrics"]
         comparison_rows.append(
             {
@@ -282,10 +283,10 @@ def run_full_comparison_and_evaluation(
                 "Image Size": int(run_out["image_size"]),
                 "Val Accuracy": round(float(vm["accuracy"]), 4),
                 "Val F1": round(float(vm["f1"]), 4),
-                "Test Accuracy": round(float(tm.get("test_accuracy", 0.0)), 4),
-                "Test Precision": round(float(tm.get("test_precision", 0.0)), 4),
-                "Test Recall": round(float(tm.get("test_recall", 0.0)), 4),
-                "Test F1": round(float(tm.get("test_f1", 0.0)), 4),
+                "Test Accuracy": round(float(tm_reloaded["accuracy"]), 4),
+                "Test Precision": round(float(tm_reloaded["precision"]), 4),
+                "Test Recall": round(float(tm_reloaded["recall"]), 4),
+                "Test F1": round(float(tm_reloaded["f1"]), 4),
                 "MLflow Run ID": run_out["run_id"],
             }
         )
