@@ -4,8 +4,8 @@
 
 Binary road-surface image classifier (`"damaged"` vs. `"undamaged"`) built with **PyTorch**, tuned with **Optuna (25 trials)**, tracked remotely on **Databricks MLflow**, backed by **Databricks Unity Catalog Volumes** for output storage, and served through a **FastAPI** web application deployable via Docker to **Hugging Face Spaces**.
 
-- **GitHub Repository**: `https://github.com/Umama2007/road-damage-classifier` *(push after refreshing `gh auth login`; see Section 6)*
-- **Live Deployed Web App**: `https://huggingface.co/spaces/<your-hf-username>/road-damage-classifier` *(deploy in one command via `python scripts/deploy_hf_space.py`; see Section 6)*
+- **GitHub Repository**: https://github.com/Umama2007/P4AI-3RD
+- **Live Deployed Web App**: https://umama2007-road-damage-classifier.hf.space ([Hugging Face Space](https://huggingface.co/spaces/Umama2007/road-damage-classifier))
 
 ---
 
