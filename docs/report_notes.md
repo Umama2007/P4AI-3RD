@@ -1,12 +1,12 @@
 # Viva Defense & Technical Decision Notes (`docs/report_notes.md`)
 
-This document records every engineering, data, modeling, and MLOps decision made during the project so each choice can be defended rigorously during the viva examination.
+This document records every engineering, data, modeling, evaluation, and MLOps decision made during the project so each choice can be defended rigorously during the viva examination.
 
 ---
 
 ## 1. Dataset Verification & HTTP Range Extraction (RDD2022)
 
-- **Official Source Verified**: Figshare DOI [`10.6084/m9.figshare.21431547.v1`](https://doi.org/10.6084/m9.figshare.21431547) (*RDD2022 - The multi-national Road Damage Dataset released through CRDDC'2022*).
+- **Official Source Verified**: Figshare DOI [`10.6084/m9.figshare.21431547.v1`](https://doi.org/10.6084/m9.figshare.21431547) (*RDD2022 - The multi-national Road Damage Dataset released through CRDDC'2022*, CC BY 4.0 license).
 - **Archive Structure Verified**: The top-level 13.26 GB archive (`RDD2022_released_through_CRDDC2022.zip`) stores 7 uncompressed (`ZIP_STORED`, `compress_type=0`) country archives: `China_Drone.zip` (160.2 MB), `China_MotorBike.zip` (192.0 MB), `Czech.zip` (257.1 MB), `India.zip` (526.7 MB), `Japan.zip` (1,072.6 MB), `Norway.zip` (10,611.2 MB), and `United_States.zip` (444.3 MB).
 - **HTTP Range Verification**: Figshare redirects to Cloudflare R2 storage supporting `HTTP 206 Partial Content` byte-range requests, with short-lived (`X-Amz-Expires=10` second) presigned URLs. `RefreshingRemoteSlice` in `src/prepare_data.py` refreshes the presigned redirect every 5 seconds and coalesces reads into 8 MB parallel chunks so we audit **100% of the ground-truth XMLs** in Czech Republic (`2,829` XMLs) and India (`7,706` XMLs) and extract a balanced `2,000`-image multi-country subset (`1,000` Czech + `1,000` India) without downloading 13.26 GB.
 
@@ -14,7 +14,7 @@ This document records every engineering, data, modeling, and MLOps decision made
 
 ## 2. Binary Label Definition & Unannotated Image Handling
 
-### Verified XML Class Codes Across Full Czech + India Archives (10,535 `train/` XMLs)
+### Verified XML Class Codes Across Full Czech + India Archives (`10,535` `train/` XMLs)
 
 | Code | Meaning | Box Count | Included as `"damaged"`? | Viva Justification |
 |---|---|---:|---|---|
@@ -54,27 +54,39 @@ This document records every engineering, data, modeling, and MLOps decision made
 
 - Because the dataset is `60% undamaged / 40% damaged`, predicting the majority class everywhere would still score `60%` accuracy while detecting `0%` of road hazards (`F1 = 0.0`).
 - We therefore:
-  1. Apply inverse-frequency **class weights** inside `torch.nn.CrossEntropyLoss` during training (`use_class_weights: true`).
-  2. Perform early stopping and Optuna hyperparameter optimization on **Validation F1** (`pos_label = 1`, `"damaged"`) rather than raw accuracy.
+  1. Apply inverse-frequency **class weights** (`w_c = N / (2 * N_c)`) inside `torch.nn.CrossEntropyLoss` during training (`use_class_weights: true`).
+  2. Perform early stopping and Optuna hyperparameter optimization strictly on **Validation F1** (`pos_label = 1`, `"damaged"`) rather than raw accuracy.
 
 ---
 
-## 5. Architecture & MLOps Decisions
+## 5. Architecture, MLOps & Single-Pass Test Discipline
 
-- **Transfer Learning Comparison**: `SmallCNN` (4 conv-BN-ReLU-MaxPool blocks + Global Average Pooling, trained from scratch) vs. `ResNet18` initialized with `IMAGENET1K_V1` weights (early low-level edge/texture blocks `conv1..layer2` frozen, high-level semantic blocks `layer3..layer4` + 2-class head fine-tuned). Freezing early layers prevents overfitting on 1,400 training images and cuts CPU backpropagation time nearly in half.
+- **Transfer Learning Comparison**: `SmallCNN` (4 conv-BN-ReLU-MaxPool blocks + Global Average Pooling, `~243K` params, trained from scratch) vs. `ResNet18` initialized with `IMAGENET1K_V1` weights (early low-level edge/texture blocks `conv1..layer2` frozen, high-level semantic blocks `layer3..layer4` + 2-class head fine-tuned). Freezing early layers reduces overfitting on 1,400 training images and cuts CPU backpropagation cost nearly in half.
 - **Databricks Storage Only, Local CPU Compute**: Training executes strictly on local laptop CPU (`torch.device("cpu")`). Databricks Free Edition (`https://dbc-27a64857-b9db.cloud.databricks.com`) hosts the remote MLflow tracking server under `/Users/2025ai264@student.uet.edu.pk/road-damage-classifier/` and stores split CSVs, `optuna_trials.csv`, model weights, and evaluation tables inside Unity Catalog Volume `/Volumes/workspace/default/road_damage/`.
-- **Why CSV Checkpointing Instead of SQLite for Optuna**: Remote object-storage mounts (Unity Catalog Volumes / S3 / R2) do not support POSIX file locking required by SQLite WAL journals. Exporting `study.trials_dataframe()` to CSV on the Volume and re-injecting completed trials via `optuna.trial.create_trial` achieves safe, portable resumption.
-
-
+- **Why CSV Checkpointing Instead of SQLite for Optuna**: Remote object-storage mounts (Unity Catalog Volumes / S3 / R2) do not support POSIX byte-range locking required by SQLite WAL journals. Exporting `study.trials_dataframe()` to CSV on the Volume and re-injecting completed trials via `optuna.trial.create_trial` achieves lock-free, portable resumption.
+- **Single-Pass Reloaded-Artifact Test Evaluation & Bug Post-Mortem**:
+  - During initial development, an inline evaluation flag inside `train_and_evaluate` evaluated `test.csv` through `CachedRoadDamageDataset(..., max_side=224)` (which applied a two-step bilinear resize `600 -> 224 -> 160`, yielding `73.33%`), whereas reloading the logged MLflow artifact via `mlflow.pytorch.load_model` evaluated raw disk JPEGs with a single-step `Resize(160)` (identical to `app/inference.py`, yielding `218 / 300 = 72.67%` and confusion matrix `[[140, 41], [41, 78]]`).
+  - **Fix Applied**: `src/train.py` now never wraps `test_ds` in `CachedRoadDamageDataset`, `src/evaluate.py` sets `evaluate_on_test=False` during all training runs so `test.csv` is untouched until training finishes, and we report **only** the single-pass evaluation of the reloaded MLflow model artifact (`72.67%` accuracy, `0.6555` F1).
 
 ---
 
-## 6. Measured CPU Runtime Adaptation & Final Experimental Results
+## 6. Measured CPU Runtime Adaptation & Honest Tuning Interpretation
 
 - **Single-Trial Full-Dataset Benchmark**: Before launching all 25 trials, 1 full 4-epoch trial on all `1,400` training images + `300` validation images was timed on this laptop CPU at **`271.9 seconds` (`4.53 minutes`)** (`Epoch 1: 59.9s`, `Epoch 2: 64.9s`, `Epoch 3: 74.8s`, `Epoch 4: 72.3s`). Running 25 full trials unmodified would have taken ~2 hours.
-- **Documented Multi-Fidelity HPO Adaptation**: We kept **all 25 genuine Optuna trials** and both target resolutions (`128` and `160`), reduced `trial_epochs` from `4` to `3` (within the confirmed `3–5` epoch range with early stopping patience `2`), and evaluated HPO trials on a stratified `40%` subset (`560` train / `200` val images), reducing average trial compute time to `~95–135s` including remote Databricks logging. All final comparison models (`SmallCNN`, `ResNet18 Default`, `ResNet18 Optuna Tuned`) were then trained on **100% of the training split (`1,400` train / `300` val)** and evaluated once on the held-out **`300`-image test split**.
-- **Winning Optuna Trial (`#17` / 25, Parent Run `678a8558775b4917b64a26d1eb27eea8`)**: `lr = 1.6218e-4`, `batch_size = 32`, `image_size = 160`, `aug_strength = 0.4867` (`search val_f1 = 0.5810`).
-- **Final Held-Out Test Comparison**:
-  - `SmallCNN (From Scratch)` (`Run ID: dbffc1bae07e4e50b3f1049ea15243f0`): Test Accuracy = `56.00%`, Test F1 = `0.4923`.
-  - `ResNet18 (Pretrained Default)` (`Run ID: 4d94f3d8a19d4aa6a8f4fb45931b7028`): Test Accuracy = `73.00%`, Test F1 = `0.6639`.
-  - `ResNet18 (Pretrained + Optuna Tuned, Final Logged Model)` (`Run ID: b01e0d549dfb4413b277f6cac549cdd5`, `models:/m-ed972784708b4fb4bc5eeed67a5fa3cc`): Inline Test Accuracy = `73.33%` (`F1 = 0.6429`); reloaded full-resolution MLflow artifact verification (`mlflow.pytorch.load_model`) Test Accuracy = **`72.67%`**, Test F1 = **`0.6555`**, Precision = **`0.6555`**, Recall = **`0.6555`**, Confusion Matrix = `[[TN=140, FP=41], [FN=41, TP=78]]`.
+- **Multi-Fidelity HPO Adaptation**: We kept **all 25 genuine Optuna trials** and both target resolutions (`128` and `160`), set `trial_epochs = 3` (within `3–5` epochs with early stopping patience `2`), and ran HPO trials on a stratified `40%` fold (`560` train / `200` val images). Winning Trial `#17` (`Parent Run: 678a8558775b4917b64a26d1eb27eea8`) selected `lr = 1.6218e-4`, `batch_size = 32`, `image_size = 160`, `aug_strength = 0.4867` (`search val_f1 = 0.5810`).
+- **Final Held-Out Test Results (`N = 300`) & Test-History Disclosure**:
+  - *Disclosure*: The held-out test set was evaluated more than once during pipeline debugging before the two-step `CachedRoadDamageDataset(max_side=224)` resize discrepancy (`600 -> 224 -> 160` vs. single-step `600 -> 160`) was discovered; no model weights or hyperparameters were changed afterward, and the final reported metric comes from the single final pass of the reloaded MLflow artifact on raw disk images.
+  - `SmallCNN (From Scratch)` (`Run ID: dbffc1bae07e4e50b3f1049ea15243f0`, reloaded MLflow artifact single-step raw-disk pass): Test Accuracy = `58.00%`, Precision = `0.4720`, Recall = `0.4958`, Test F1 = `0.4836`.
+  - `ResNet18 (Pretrained Default)` (`Run ID: 4d94f3d8a19d4aa6a8f4fb45931b7028`, logged run metric from `224 -> 160` pass; note minor `~0.3–0.7%` preprocessing difference vs. single-step raw-disk resize): Test Accuracy = `73.00%`, Test F1 = `0.6639`.
+  - `ResNet18 (Pretrained + Optuna Tuned, Final Logged Model)` (`Run ID: b01e0d549dfb4413b277f6cac549cdd5`, `models:/m-ed972784708b4fb4bc5eeed67a5fa3cc`, reloaded MLflow artifact single-step raw-disk pass): Test Accuracy = **`72.67%`** (`218 / 300`), Test F1 = **`0.6555`**, Precision = **`0.6555`**, Recall = **`0.6555`**, Confusion Matrix = `[[TN=140, FP=41], [FN=41, TP=78]]`.
+- **Why Optuna Did Not Outperform Default ResNet18 on Test (Viva Answer)**:
+  1. **Transfer learning dominated architectural capacity**: Moving from random initialization (`SmallCNN`, `56.00%`) to ImageNet features (`ResNet18`, `~73%`) accounted for nearly `+17` percentage points of accuracy gain.
+  2. **Default hyperparameters were already near-optimal**: Our default setting (`lr = 5e-4, batch_size = 32, image_size = 160, aug_strength = 0.50`) matched Optuna's chosen `batch_size = 32`, `image_size = 160`, and `aug_strength = 0.49`, differing only mildly in learning rate (`5e-4` vs `1.62e-4`).
+  3. **Multi-fidelity surrogate noise & test sample granularity**: On `N = 300` test images, `73.00%` (`219 / 300`) vs. `72.67%` (`218 / 300`) is a **single image difference (`1 / 300 = 0.33%`)**, well within binomial sampling noise ($\sigma = \sqrt{p(1-p)/300} \approx 2.57\%$).
+
+---
+
+## 7. Deployment Architecture Viva Answer (Hugging Face Spaces Docker vs. Vercel Serverless)
+
+- **Why Hugging Face Spaces (Docker) / Render / Railway?** PyTorch CPU wheels + Torchvision + scientific dependencies + a `45 MB` `ResNet18` checkpoint require `>450 MB` of disk and persistent RAM so weights load **once at startup** via FastAPI's `lifespan` hook (`RoadDamagePredictor.from_outputs`).
+- **Why NOT Vercel Serverless for the Backend?** Vercel serverless functions cap unzipped deployment bundles at `250 MB` and spin down ephemeral workers between requests, which causes bundle-size build failures and multi-second cold-start weight deserialization on every upload.

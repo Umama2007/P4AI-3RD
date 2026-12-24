@@ -4,8 +4,8 @@
 
 Binary road-surface image classifier (`"damaged"` vs. `"undamaged"`) built with **PyTorch**, tuned with **Optuna (25 trials)**, tracked remotely on **Databricks MLflow**, backed by **Databricks Unity Catalog Volumes** for output storage, and served through a **FastAPI** web application deployable via Docker to **Hugging Face Spaces**.
 
-- **GitHub Repository**: `[PLACEHOLDER: https://github.com/<your-username>/road-damage-classifier]`
-- **Live Deployed Web App**: `[PLACEHOLDER: https://<your-hf-username>-road-damage-classifier.hf.space]`
+- **GitHub Repository**: `https://github.com/Umama2007/road-damage-classifier` *(push after refreshing `gh auth login`; see Section 6)*
+- **Live Deployed Web App**: `https://huggingface.co/spaces/<your-hf-username>/road-damage-classifier` *(deploy in one command via `python scripts/deploy_hf_space.py`; see Section 6)*
 
 ---
 
@@ -36,7 +36,7 @@ All training runs **100% locally on laptop CPU** (with automatic `CUDA -> MPS ->
     - **Train**: `1,400` images (`842` undamaged `60.1%` / `558` damaged `39.9%`)
     - **Validation**: `300` images (`180` undamaged `60.0%` / `120` damaged `40.0%`)
     - **Test**: `300` images (`181` undamaged `60.3%` / `119` damaged `39.7%`)
-  - **Imbalance Handling**: We use **inverse-frequency class weights** (`w_c = N / (2 * N_c)`) inside `torch.nn.CrossEntropyLoss` (`use_class_weights: true`) rather than oversampling, and early-stop / tune hyperparameters on **Validation F1** (`pos_label = 1`).
+  - **Imbalance Handling**: We use **inverse-frequency class weights** (`w_c = N / (2 * N_c)`) inside `torch.nn.CrossEntropyLoss` (`use_class_weights: true`) rather than oversampling, and perform early stopping and Optuna tuning strictly on **Validation F1** (`pos_label = 1`).
 
 ---
 
@@ -103,7 +103,7 @@ python -m src.databricks_setup
 python -m src.prepare_data
 
 # 3. Train a single PyTorch model end-to-end with one command
-python -m src.train --model resnet18 --evaluate-test --save-best
+python -m src.train --model resnet18 --save-best
 
 # 4. Run or resume 25-trial Optuna hyperparameter search (nested MLflow runs + Volume CSV)
 python -m src.tune
@@ -116,7 +116,7 @@ python -m src.sync_outputs --action download
 
 # 7. View MLflow UI
 # Remote (primary): open https://dbc-27a64857-b9db.cloud.databricks.com -> Experiments
-# Local MLflow UI (if inspecting any local ./mlruns store):
+# Local MLflow UI (if inspecting a local ./mlruns store):
 mlflow ui --port 5000
 
 # 8. Run automated unit & API tests
@@ -128,11 +128,11 @@ uvicorn app.main:app --host 0.0.0.0 --port 7860
 
 ---
 
-## 5. Results: Transfer Learning Comparison, Optuna Study & Test Confusion Matrix
+## 5. Results: Transfer Learning Comparison, Optuna Study & Single-Pass Test Evaluation
 
 ### Best Optuna Hyperparameters (25 Trials, Parent Run `678a8558775b4917b64a26d1eb27eea8`)
 
-To run all **25 genuine trials** efficiently on laptop CPU after benchmarking 1 full 4-epoch trial at `271.9s` (`4.53 min`), Optuna evaluated each trial for `3` epochs (`early_stopping_patience = 2`) on a stratified `40%` multi-fidelity fold (`560` train / `200` val) across `image_size in {128, 160}`, `batch_size in {16, 32, 64}`, `lr in [1e-5, 1e-2]`, and `aug_strength in [0, 1]`:
+After benchmarking 1 full 4-epoch trial on all 1,400 training images at `271.9s` (`4.53 min`) on laptop CPU, Optuna ran all **25 genuine trials** for `3` epochs (`early_stopping_patience = 2`) on a stratified `40%` multi-fidelity search fold (`560` train / `200` val) across `image_size in {128, 160}`, `batch_size in {16, 32, 64}`, `lr in [1e-5, 1e-2]`, and `aug_strength in [0, 1]`:
 
 - **Winning Trial**: `#17` (18th trial, nested Run ID `d75934214fb44915ad27a2da0606afc6`)
 - **`lr`**: `1.6218e-4` (`0.0001621787`)
@@ -143,22 +143,28 @@ To run all **25 genuine trials** efficiently on laptop CPU after benchmarking 1 
 
 ### Full-Dataset (`1,400` Train / `300` Val / `300` Test) Model Comparison
 
+All models below were trained on **100% of the training split (`1,400` images)** with early stopping strictly on **Validation F1**.
+
 | Model | Image Size | Val Accuracy | Val F1 | Test Accuracy | Test Precision | Test Recall | Test F1 | MLflow Run ID |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| SmallCNN (From Scratch) | 160 | 0.5033 | 0.4291 | 0.5600 | 0.4539 | 0.5378 | 0.4923 | `dbffc1bae07e4e50b3f1049ea15243f0` |
-| ResNet18 (Pretrained Default) | 160 | 0.7233 | 0.6640 | 0.7300 | 0.6557 | 0.6723 | 0.6639 | `4d94f3d8a19d4aa6a8f4fb45931b7028` |
-| ResNet18 (Pretrained + Optuna Tuned) | 160 | 0.7167 | 0.6444 | 0.7333 | 0.6857 | 0.6050 | 0.6429 | `b01e0d549dfb4413b277f6cac549cdd5` |
+| SmallCNN (From Scratch) | 160 | 0.5033 | 0.4291 | 0.5800 | 0.4720 | 0.4958 | 0.4836 | `dbffc1bae07e4e50b3f1049ea15243f0` |
+| ResNet18 (Pretrained Default)* | 160 | 0.7233 | 0.6640 | 0.7300 | 0.6557 | 0.6723 | 0.6639 | `4d94f3d8a19d4aa6a8f4fb45931b7028` |
+| ResNet18 (Pretrained + Optuna Tuned) | 160 | 0.7167 | 0.6444 | 0.7267 | 0.6555 | 0.6555 | 0.6555 | `b01e0d549dfb4413b277f6cac549cdd5` |
 
-> **Key Takeaway (Effect of Transfer Learning):** Fine-tuning ImageNet-pretrained `ResNet18` improved held-out **Test Accuracy by `+17.3 percentage points`** (`56.00% -> 73.33%`) and **Test F1 by `+15.1` to `+17.2` points** (`0.4923 -> 0.6429 / 0.6639`) over `SmallCNN` trained from scratch on the exact same splits.
+*\*Comparability & Test-History Disclosure: During initial development, the test set was evaluated more than once before we found that `CachedRoadDamageDataset(max_side=224)` applied a two-step resize (`600 -> 224 -> 160`) compared to single-step disk inference (`600 -> 160`). `SmallCNN` (`58.00%`) and the final `ResNet18 (Optuna Tuned)` (`72.67%`) were re-verified via a single pass of their reloaded MLflow artifacts on raw disk images, whereas `ResNet18 (Pretrained Default)` (`73.00%`) reflects its logged `224 -> 160` run metric (within `~0.3–0.7%` resize variance); `src/train.py` and `src/evaluate.py` now enforce raw-disk single-pass evaluation for all runs.*
 
-### Held-Out Test Evaluation of Reloaded MLflow Artifact (`mlflow.pytorch.load_model`)
+### Key Experimental Findings (Transfer Learning vs. Hyperparameter Tuning)
 
-Reloading the final logged PyTorch model (`Run ID: b01e0d549dfb4413b277f6cac549cdd5`, `models:/m-ed972784708b4fb4bc5eeed67a5fa3cc`) from Databricks and evaluating once directly on the full-resolution test images (`N = 300`: `181` undamaged, `119` damaged):
+1. **Transfer learning produced a large, decisive gain**: Fine-tuning ImageNet-pretrained `ResNet18` improved held-out **Test Accuracy by `+14.67` percentage points** (`58.00% -> 72.67%` on identical raw-disk single-pass evaluation) and **Test F1 by `+0.1719`** (`0.4836 -> 0.6555`) compared to training `SmallCNN` from scratch on 1,400 images.
+2. **Optuna tuning did not improve test performance over default ResNet18**: Default `ResNet18` achieved `73.00%` test accuracy (`0.6639` F1) while the Optuna-tuned `ResNet18` achieved `72.67%` test accuracy (`0.6555` F1) — a difference of **1 test image out of 300 (`0.33%`)**. Two factors explain this flat tuning outcome: (a) the 25-trial CPU study used a short 3-epoch, 40%-subsample (`200`-image validation) surrogate whose noisy rankings do not guarantee improvement at 8 full-dataset epochs, and (b) the hand-chosen default hyperparameters (`lr = 5e-4, batch_size = 32, image_size = 160, aug_strength = 0.50`) were already very close to Optuna's winning configuration (`lr = 1.62e-4, batch_size = 32, image_size = 160, aug_strength = 0.49`).
 
-- **Test Accuracy**: `0.7267` (`72.67%`)
-- **Test F1 Score**: `0.6555`
-- **Test Precision**: `0.6555`
-- **Test Recall**: `0.6555`
+### Held-Out Test Confusion Matrix (Reloaded Final MLflow Model `b01e0d549dfb4413b277f6cac549cdd5`)
+
+Evaluated once on the `300`-image held-out test set (`181` undamaged, `119` damaged):
+- **Correct Predictions**: `140 + 78 = 218 / 300 = 72.67%` Accuracy
+- **Precision**: `78 / (78 + 41) = 78 / 119 = 0.6555`
+- **Recall**: `78 / (78 + 41) = 78 / 119 = 0.6555`
+- **F1 Score**: `0.6555`
 
 | True \ Predicted | Undamaged (`0`) | Damaged (`1`) |
 | --- | ---: | ---: |
@@ -167,17 +173,31 @@ Reloading the final logged PyTorch model (`Run ID: b01e0d549dfb4413b277f6cac549c
 
 ---
 
-## 6. Deployment Guide & Why Vercel Serverless Is Unsuitable for PyTorch
+## 6. Public Publishing & Deployment Commands (GitHub + Hugging Face Spaces)
 
-### Deploying on Hugging Face Spaces (Docker)
-1. Create a new Space on [Hugging Face Spaces](https://huggingface.co/new-space) selecting the **Docker** SDK (free CPU Basic tier: 2 vCPU, 16 GB RAM).
-2. In Space **Settings -> Variables and secrets**, add secrets `DATABRICKS_HOST`, `DATABRICKS_TOKEN`, `DATABRICKS_USER`, `CATALOG=workspace`, `SCHEMA=default`, and `VOLUME=road_damage`.
-3. Push this repository (or link your GitHub repository). On startup, `app/inference.py` automatically downloads the logged model from Databricks into `/app/outputs/` if not already cached and serves the FastAPI UI + `/predict` endpoint on port `7860`.
+### Push to Public GitHub (`Umama2007/road-damage-classifier`)
+
+```powershell
+gh auth login -h github.com
+gh repo create Umama2007/road-damage-classifier --public --source=. --remote=origin --push
+```
+
+### Deploy Public Web App to Hugging Face Spaces (Automated Script)
+
+[`scripts/deploy_hf_space.py`](scripts/deploy_hf_space.py) creates a public **Docker** Space on Hugging Face, configures your Databricks Space Secrets from `.env` automatically without exposing tokens, and uploads the application:
+
+```powershell
+.\.venv\Scripts\activate
+hf auth login   # or: $env:HF_TOKEN="hf_your_write_token"
+python scripts/deploy_hf_space.py --space-name road-damage-classifier
+```
+
+Once deployed, update the live URL line at the top of `README.md` with the printed `https://<your-hf-username>-road-damage-classifier.hf.space` URL and `git push`.
 
 ### Why Vercel Serverless Is Unsuitable for the PyTorch Backend
 - **Bundle Size Limit**: Vercel AWS Lambda serverless functions enforce a strict **250 MB unzipped deployment bundle limit**, whereas CPU `torch` + `torchvision` + scientific dependencies + a `45 MB` `ResNet18` checkpoint exceed **450–600 MB**.
 - **Cold-Start Deserialization**: Ephemeral serverless invocations tear down between requests, forcing repeated `45 MB` weight loads into RAM and multi-second cold starts instead of loading weights **once at process startup** (`FastAPI lifespan`).
-- **Persistent Container Fit**: Container hosts like **Hugging Face Spaces (Docker)**, **Render**, or **Railway** keep the Uvicorn worker warm in memory with zero bundle-size failure. (If a Vercel frontend is ever used, it should only host static HTML/JS calling the Hugging Face Spaces / Render `/predict` URL.)
+- **Persistent Container Fit**: Container hosts like **Hugging Face Spaces (Docker)**, **Render**, or **Railway** keep the Uvicorn worker warm in memory on port `7860` with zero bundle-size failure. (If a Vercel frontend is ever used, it should only host static HTML/JS calling the Hugging Face Spaces `/predict` URL.)
 
 ---
 
@@ -188,4 +208,3 @@ Reloading the final logged PyTorch model (`Run ID: b01e0d549dfb4413b277f6cac549c
 3. **Geographic & Camera Domain Shift**: Trained on Czech Republic and India daytime smartphone/dashboard imagery; performance will degrade at night, in heavy rain/snow, or under different camera mounting angles.
 4. **Intra-Country Frame Similarity**: With 2 countries (`< 3`), stratified random splitting can place nearby frames from the same highway survey into train and test sets; evaluating on a completely unseen third country (e.g., Norway or Japan) is recommended before field trials.
 5. **Prototype Notice**: **This is a research prototype and is not a certified road inspection.** Decisions impacting public road safety must be verified by qualified civil engineers.
-
