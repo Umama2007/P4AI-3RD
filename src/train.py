@@ -163,11 +163,13 @@ def _build_loaders_for_params(
     if pil_cache is not None:
         base_train_ds: RoadDamageDataset = CachedRoadDamageDataset(train_csv, train_tf, pil_cache)
         base_val_ds: RoadDamageDataset = CachedRoadDamageDataset(val_csv, eval_tf, pil_cache)
-        test_ds: RoadDamageDataset = CachedRoadDamageDataset(test_csv, eval_tf, pil_cache)
     else:
         base_train_ds = RoadDamageDataset(train_csv, train_tf)
         base_val_ds = RoadDamageDataset(val_csv, eval_tf)
-        test_ds = RoadDamageDataset(test_csv, eval_tf)
+
+    # Always evaluate test.csv directly from original disk JPEGs (single-step resize,
+    # matching app/inference.py and avoiding 224->160 double-resize discrepancy).
+    test_ds = RoadDamageDataset(test_csv, eval_tf)
 
     train_ds_final: Any = base_train_ds
     if train_subsample is not None and 0 < train_subsample < len(base_train_ds):
