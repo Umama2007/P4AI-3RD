@@ -64,3 +64,17 @@ This document records every engineering, data, modeling, and MLOps decision made
 - **Transfer Learning Comparison**: `SmallCNN` (4 conv-BN-ReLU-MaxPool blocks + Global Average Pooling, trained from scratch) vs. `ResNet18` initialized with `IMAGENET1K_V1` weights (early low-level edge/texture blocks `conv1..layer2` frozen, high-level semantic blocks `layer3..layer4` + 2-class head fine-tuned). Freezing early layers prevents overfitting on 1,400 training images and cuts CPU backpropagation time nearly in half.
 - **Databricks Storage Only, Local CPU Compute**: Training executes strictly on local laptop CPU (`torch.device("cpu")`). Databricks Free Edition (`https://dbc-27a64857-b9db.cloud.databricks.com`) hosts the remote MLflow tracking server under `/Users/2025ai264@student.uet.edu.pk/road-damage-classifier/` and stores split CSVs, `optuna_trials.csv`, model weights, and evaluation tables inside Unity Catalog Volume `/Volumes/workspace/default/road_damage/`.
 - **Why CSV Checkpointing Instead of SQLite for Optuna**: Remote object-storage mounts (Unity Catalog Volumes / S3 / R2) do not support POSIX file locking required by SQLite WAL journals. Exporting `study.trials_dataframe()` to CSV on the Volume and re-injecting completed trials via `optuna.trial.create_trial` achieves safe, portable resumption.
+
+
+
+---
+
+## 6. Measured CPU Runtime Adaptation & Final Experimental Results
+
+- **Single-Trial Full-Dataset Benchmark**: Before launching all 25 trials, 1 full 4-epoch trial on all `1,400` training images + `300` validation images was timed on this laptop CPU at **`271.9 seconds` (`4.53 minutes`)** (`Epoch 1: 59.9s`, `Epoch 2: 64.9s`, `Epoch 3: 74.8s`, `Epoch 4: 72.3s`). Running 25 full trials unmodified would have taken ~2 hours.
+- **Documented Multi-Fidelity HPO Adaptation**: We kept **all 25 genuine Optuna trials** and both target resolutions (`128` and `160`), reduced `trial_epochs` from `4` to `3` (within the confirmed `3–5` epoch range with early stopping patience `2`), and evaluated HPO trials on a stratified `40%` subset (`560` train / `200` val images), reducing average trial compute time to `~95–135s` including remote Databricks logging. All final comparison models (`SmallCNN`, `ResNet18 Default`, `ResNet18 Optuna Tuned`) were then trained on **100% of the training split (`1,400` train / `300` val)** and evaluated once on the held-out **`300`-image test split**.
+- **Winning Optuna Trial (`#17` / 25, Parent Run `678a8558775b4917b64a26d1eb27eea8`)**: `lr = 1.6218e-4`, `batch_size = 32`, `image_size = 160`, `aug_strength = 0.4867` (`search val_f1 = 0.5810`).
+- **Final Held-Out Test Comparison**:
+  - `SmallCNN (From Scratch)` (`Run ID: dbffc1bae07e4e50b3f1049ea15243f0`): Test Accuracy = `56.00%`, Test F1 = `0.4923`.
+  - `ResNet18 (Pretrained Default)` (`Run ID: 4d94f3d8a19d4aa6a8f4fb45931b7028`): Test Accuracy = `73.00%`, Test F1 = `0.6639`.
+  - `ResNet18 (Pretrained + Optuna Tuned, Final Logged Model)` (`Run ID: b01e0d549dfb4413b277f6cac549cdd5`, `models:/m-ed972784708b4fb4bc5eeed67a5fa3cc`): Inline Test Accuracy = `73.33%` (`F1 = 0.6429`); reloaded full-resolution MLflow artifact verification (`mlflow.pytorch.load_model`) Test Accuracy = **`72.67%`**, Test F1 = **`0.6555`**, Precision = **`0.6555`**, Recall = **`0.6555`**, Confusion Matrix = `[[TN=140, FP=41], [FN=41, TP=78]]`.
