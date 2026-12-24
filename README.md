@@ -5,7 +5,7 @@
 Binary road-surface image classifier (`"damaged"` vs. `"undamaged"`) built with **PyTorch**, tuned with **Optuna (25 trials)**, tracked remotely on **Databricks MLflow**, backed by **Databricks Unity Catalog Volumes** for output storage, and served through a **FastAPI** web application deployable via Docker to **Hugging Face Spaces**.
 
 - **GitHub Repository**: https://github.com/Umama2007/P4AI-3RD
-- **Live Deployed Web App**: https://umama2007-road-damage-classifier.hf.space ([Hugging Face Space](https://huggingface.co/spaces/Umama2007/road-damage-classifier))
+- **Live Deployed Web App**: `[Deploy via Render Free Blueprint or Railway using render.yaml / railway.json — update URL here once live, e.g. https://road-damage-classifier.onrender.com]`
 
 ---
 
@@ -182,17 +182,26 @@ gh auth login -h github.com
 gh repo create Umama2007/road-damage-classifier --public --source=. --remote=origin --push
 ```
 
-### Deploy Public Web App to Hugging Face Spaces (Automated Script)
+### Deploy Public Web App (Render Free Tier, Railway, or Hugging Face Spaces PRO)
 
-[`scripts/deploy_hf_space.py`](scripts/deploy_hf_space.py) creates a public **Docker** Space on Hugging Face, configures your Databricks Space Secrets from `.env` automatically without exposing tokens, and uploads the application:
+Because Hugging Face Spaces now requires a paid **PRO** subscription to host Docker/Gradio CPU containers (`402 Payment Required` on free accounts), this repository includes ready-to-deploy configurations for **Render (Free Tier)**, **Railway**, and **Hugging Face Spaces**:
 
-```powershell
-.\.venv\Scripts\activate
-hf auth login   # or: $env:HF_TOKEN="hf_your_write_token"
-python scripts/deploy_hf_space.py --space-name road-damage-classifier
-```
-
-Once deployed, update the live URL line at the top of `README.md` with the printed `https://<your-hf-username>-road-damage-classifier.hf.space` URL and `git push`.
+1. **Render (100% Free Docker Web Service via [`render.yaml`](render.yaml))**:
+   - Open https://dashboard.render.com -> **New +** -> **Blueprint** (or **Web Service**) and select `Umama2007/P4AI-3RD`.
+   - Choose the **Free** plan and enter `DATABRICKS_HOST`, `DATABRICKS_TOKEN`, and `DATABRICKS_USER` (`CATALOG=workspace`, `SCHEMA=default`, `VOLUME=road_damage` are pre-filled in `render.yaml`).
+   - On container boot, [`app/inference.py`](app/inference.py) automatically downloads the logged MLflow model from Databricks into `/app/outputs/` and serves the app at `https://road-damage-classifier-<id>.onrender.com`.
+2. **Railway (via [`railway.json`](railway.json) and installed `railway` CLI)**:
+   ```powershell
+   railway login
+   railway init
+   railway up
+   railway domain
+   ```
+3. **Hugging Face Spaces (if using a PRO account)**:
+   ```powershell
+   .\.venv\Scripts\activate
+   python scripts/deploy_hf_space.py --space-name road-damage-classifier
+   ```
 
 ### Why Vercel Serverless Is Unsuitable for the PyTorch Backend
 - **Bundle Size Limit**: Vercel AWS Lambda serverless functions enforce a strict **250 MB unzipped deployment bundle limit**, whereas CPU `torch` + `torchvision` + scientific dependencies + a `45 MB` `ResNet18` checkpoint exceed **450–600 MB**.

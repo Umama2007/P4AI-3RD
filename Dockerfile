@@ -25,4 +25,5 @@ COPY --chown=user:user outputs* /app/outputs/
 USER user
 EXPOSE 7860
 
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "7860"]
+# Bind dynamically to $PORT (Render / Railway) while defaulting to 7860 (Hugging Face Spaces / local)
+CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-7860}"]
