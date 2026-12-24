@@ -5,7 +5,7 @@
 Binary road-surface image classifier (`"damaged"` vs. `"undamaged"`) built with **PyTorch**, tuned with **Optuna (25 trials)**, tracked remotely on **Databricks MLflow**, backed by **Databricks Unity Catalog Volumes** for output storage, and served through a **FastAPI** web application deployable via Docker to **Hugging Face Spaces**.
 
 - **GitHub Repository**: https://github.com/Umama2007/P4AI-3RD
-- **Live Deployed Web App**: `[Deploy via Render Free Blueprint or Railway using render.yaml / railway.json — update URL here once live, e.g. https://road-damage-classifier.onrender.com]`
+- **Databricks MLflow & Unity Catalog Volume**: `/Users/2025ai264@student.uet.edu.pk/road-damage-classifier` | `/Volumes/workspace/default/road_damage/`
 
 ---
 
