@@ -1,0 +1,99 @@
+project:
+  name: "road-damage-classifier"
+  seed: 42
+
+paths:
+  raw_data_dir: "data/raw"
+  splits_dir: "data/splits"
+  outputs_dir: "outputs"
+  final_model_dir: "outputs/final_model"
+  metrics_dir: "outputs/metrics"
+
+dataset:
+  figshare_article_id: 21431547
+  figshare_doi: "10.6084/m9.figshare.21431547"
+  figshare_zip_url: "https://ndownloader.figshare.com/files/38030910"
+  countries:
+    - "Czech"
+    - "India"
+  max_images_per_country: 1000
+  damage_classes:
+    - "D00"
+    - "D10"
+    - "D20"
+    - "D40"
+  class_mapping:
+    undamaged: 0
+    damaged: 1
+  split_ratios:
+    train: 0.70
+    val: 0.15
+    test: 0.15
+  min_countries_for_country_split: 3
+
+preprocessing:
+  default_image_size: 160
+  default_aug_strength: 0.5
+  imagenet_mean: [0.485, 0.456, 0.406]
+  imagenet_std: [0.229, 0.224, 0.225]
+  num_workers: 0
+
+models:
+  num_classes: 2
+  resnet18:
+    weights: "IMAGENET1K_V1"
+    freeze_early_layers: true
+    freeze_all_backbone: false
+    dropout: 0.2
+  small_cnn:
+    channels: [32, 64, 128, 128]
+    dropout: 0.3
+
+training:
+  default_lr: 0.0005
+  default_batch_size: 32
+  weight_decay: 0.0001
+  scheduler: "cosine"
+  baseline_epochs: 8
+  final_epochs: 10
+  early_stopping_patience: 3
+  use_class_weights: true
+
+optuna:
+  n_trials: 25
+  trial_epochs: 4
+  early_stopping_patience: 2
+  direction: "maximize"
+  metric: "val_f1"
+  trials_csv_name: "optuna_trials.csv"
+  search_space:
+    lr_min: 0.00001
+    lr_max: 0.01
+    batch_sizes: [16, 32, 64]
+    image_sizes: [128, 160]
+    aug_strength_min: 0.0
+    aug_strength_max: 1.0
+
+databricks:
+  tracking_uri: "databricks"
+  experiment_folder: "road-damage-classifier"
+  experiments:
+    baseline_scratch: "road-damage-baseline-scratch"
+    resnet18: "road-damage-resnet18"
+    optuna: "road-damage-optuna"
+  registered_model_name: "road-damage-classifier"
+  catalog: "workspace"
+  schema: "default"
+  volume: "road_damage"
+  volume_subdirs:
+    splits: "splits"
+    optuna: "optuna"
+    models: "models"
+    metrics: "metrics"
+
+app:
+  title: "Road Damage Classifier Prototype"
+  max_upload_mb: 10
+  allowed_extensions: [".jpg", ".jpeg", ".png"]
+  disclaimer: "This is a research prototype and is not a certified road inspection."
+

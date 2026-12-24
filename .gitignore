@@ -1,0 +1,44 @@
+# Environment & secrets
+.env
+.env.*
+!.env.example
+.venv/
+venv/
+ENV/
+
+# Data, MLflow local artifacts, and downloaded/generated outputs
+data/
+mlruns/
+mlartifacts/
+outputs/
+
+# Model weights & checkpoints
+*.pt
+*.pth
+*.ckpt
+*.onnx
+*.bin
+*.safetensors
+
+# Optuna / local DBs
+*.db
+*.sqlite
+*.sqlite3
+
+# Python bytecode & test caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.coverage
+htmlcov/
+*.egg-info/
+dist/
+build/
+
+# IDE & OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
