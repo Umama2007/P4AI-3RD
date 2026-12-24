@@ -11,7 +11,14 @@ Viva note:
 from __future__ import annotations
 
 import os
+import sys
 from typing import Any
+
+# Prevent UnicodeEncodeError on Windows cp1252 consoles when MLflow 3 prints emoji run URLs.
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+if hasattr(sys.stderr, "reconfigure"):
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 import mlflow
 from databricks.sdk import WorkspaceClient

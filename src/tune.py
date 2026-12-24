@@ -207,6 +207,8 @@ def run_optuna_study(
                 "aug_strength": aug_strength,
                 "epochs": epochs_per_trial,
                 "early_stopping_patience": patience,
+                "train_subsample": opt_cfg.get("tune_train_subsample"),
+                "val_subsample": opt_cfg.get("tune_val_subsample"),
                 "seed": seed + trial.number,
             }
 
@@ -307,3 +309,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+

@@ -27,7 +27,8 @@ import numpy as np
 import torch
 import torch.nn as nn
 from PIL import Image
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, Subset
+from sklearn.model_selection import train_test_split
 
 from src.config import DEFAULT_CONFIG_PATH, load_config, resolve_path
 from src.databricks_setup import setup_mlflow_experiment
@@ -142,6 +143,9 @@ def _build_loaders_for_params(
     batch_size: int,
     aug_strength: float,
     pil_cache: dict[str, Image.Image] | None = None,
+    train_subsample: int | None = None,
+    val_subsample: int | None = None,
+    seed: int = 42,
 ) -> tuple[DataLoader[Any], DataLoader[Any], DataLoader[Any], torch.Tensor]:
     splits_dir = resolve_path(cfg["paths"]["splits_dir"])
     prep_cfg = cfg["preprocessing"]
@@ -157,17 +161,35 @@ def _build_loaders_for_params(
     test_csv = splits_dir / "test.csv"
 
     if pil_cache is not None:
-        train_ds: RoadDamageDataset = CachedRoadDamageDataset(train_csv, train_tf, pil_cache)
-        val_ds: RoadDamageDataset = CachedRoadDamageDataset(val_csv, eval_tf, pil_cache)
+        base_train_ds: RoadDamageDataset = CachedRoadDamageDataset(train_csv, train_tf, pil_cache)
+        base_val_ds: RoadDamageDataset = CachedRoadDamageDataset(val_csv, eval_tf, pil_cache)
         test_ds: RoadDamageDataset = CachedRoadDamageDataset(test_csv, eval_tf, pil_cache)
     else:
-        train_ds = RoadDamageDataset(train_csv, train_tf)
-        val_ds = RoadDamageDataset(val_csv, eval_tf)
+        base_train_ds = RoadDamageDataset(train_csv, train_tf)
+        base_val_ds = RoadDamageDataset(val_csv, eval_tf)
         test_ds = RoadDamageDataset(test_csv, eval_tf)
 
+    train_ds_final: Any = base_train_ds
+    if train_subsample is not None and 0 < train_subsample < len(base_train_ds):
+        idx_all = np.arange(len(base_train_ds))
+        labels_all = base_train_ds.df["label"].to_numpy()
+        sub_idx, _ = train_test_split(
+            idx_all, train_size=train_subsample, stratify=labels_all, random_state=seed
+        )
+        train_ds_final = Subset(base_train_ds, sorted(sub_idx.tolist()))
+
+    val_ds_final: Any = base_val_ds
+    if val_subsample is not None and 0 < val_subsample < len(base_val_ds):
+        v_idx_all = np.arange(len(base_val_ds))
+        v_labels = base_val_ds.df["label"].to_numpy()
+        v_sub_idx, _ = train_test_split(
+            v_idx_all, train_size=val_subsample, stratify=v_labels, random_state=seed
+        )
+        val_ds_final = Subset(base_val_ds, sorted(v_sub_idx.tolist()))
+
     class_weights = compute_class_weights(train_csv)
-    train_loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True, num_workers=num_workers)
-    val_loader = DataLoader(val_ds, batch_size=batch_size, shuffle=False, num_workers=num_workers)
+    train_loader = DataLoader(train_ds_final, batch_size=batch_size, shuffle=True, num_workers=num_workers)
+    val_loader = DataLoader(val_ds_final, batch_size=batch_size, shuffle=False, num_workers=num_workers)
     test_loader = DataLoader(test_ds, batch_size=batch_size, shuffle=False, num_workers=num_workers)
     return train_loader, val_loader, test_loader, class_weights
 
@@ -228,6 +250,9 @@ def train_and_evaluate(
         batch_size=batch_size,
         aug_strength=aug_strength,
         pil_cache=pil_cache,
+        train_subsample=params.get("train_subsample"),
+        val_subsample=params.get("val_subsample"),
+        seed=int(cfg["project"]["seed"]),
     )
 
     model = build_model(
@@ -524,3 +549,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+

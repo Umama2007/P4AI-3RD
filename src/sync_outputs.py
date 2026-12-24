@@ -168,9 +168,10 @@ def download_final_artifacts(
     metrics_dir.mkdir(parents=True, exist_ok=True)
 
     # 1. Download logged PyTorch MLflow model via mlflow.artifacts.download_artifacts
+    artifact_uri = run_info.get("model_uri") or f"runs:/{resolved_run_id}/{artifact_subpath}"
     downloaded_model_path = Path(
         mlflow.artifacts.download_artifacts(
-            artifact_uri=f"runs:/{resolved_run_id}/{artifact_subpath}",
+            artifact_uri=artifact_uri,
             dst_path=str(final_model_dir),
         )
     )

@@ -61,8 +61,10 @@ training:
 
 optuna:
   n_trials: 25
-  trial_epochs: 4
+  trial_epochs: 3
   early_stopping_patience: 2
+  tune_train_subsample: 560
+  tune_val_subsample: 200
   direction: "maximize"
   metric: "val_f1"
   trials_csv_name: "optuna_trials.csv"
