@@ -106,3 +106,16 @@ def test_create_splits_three_countries_groups_by_country() -> None:
     assert set(train_df["country"]).isdisjoint(set(test_df["country"]))
     assert set(val_df["country"]).isdisjoint(set(test_df["country"]))
 
+
+def test_parse_voc_xml_rejects_malformed_xml() -> None:
+    with pytest.raises(ValueError, match="Invalid PASCAL VOC XML"):
+        parse_voc_xml_bytes(b"<annotation><unclosed>", valid_damage_classes={"D00", "D40"})
+
+
+def test_create_splits_rejects_non_positive_or_invalid_ratios() -> None:
+    df = pd.DataFrame({"image_path": ["a.jpg", "b.jpg"], "label": [0, 1], "country": ["Czech", "India"]})
+    with pytest.raises(ValueError, match="strictly positive"):
+        create_splits(df, train_ratio=0.0, val_ratio=0.5, test_ratio=0.5)
+    with pytest.raises(ValueError, match="sum to 1.0"):
+        create_splits(df, train_ratio=0.6, val_ratio=0.2, test_ratio=0.1)
+

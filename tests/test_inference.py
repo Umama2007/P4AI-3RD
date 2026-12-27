@@ -102,3 +102,24 @@ def test_fastapi_rejects_oversized_upload(dummy_predictor: RoadDamagePredictor) 
         resp = client.post("/predict", files={"file": ("huge.jpg", oversized, "image/jpeg")})
         assert resp.status_code == 413
 
+
+def test_fastapi_rejects_empty_file_and_bad_mime(dummy_predictor: RoadDamagePredictor) -> None:
+    test_app = create_app(predictor=dummy_predictor)
+    with TestClient(test_app) as client:
+        empty_resp = client.post("/predict", files={"file": ("empty.jpg", b"", "image/jpeg")})
+        assert empty_resp.status_code == 400
+        assert "empty" in empty_resp.json()["detail"].lower()
+
+        bad_mime = client.post("/predict", files={"file": ("fake.jpg", b"abc", "text/html")})
+        assert bad_mime.status_code == 400
+        assert "MIME" in bad_mime.json()["detail"]
+
+
+def test_fastapi_returns_503_when_model_unloaded(dummy_predictor: RoadDamagePredictor) -> None:
+    test_app = create_app(predictor=dummy_predictor)
+    payload = _make_image_bytes("JPEG")
+    with TestClient(test_app) as client:
+        client.app.state.predictor = None  # type: ignore[attr-defined]
+        resp = client.post("/predict", files={"file": ("road.jpg", payload, "image/jpeg")})
+        assert resp.status_code == 503
+
