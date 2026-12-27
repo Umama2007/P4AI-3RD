@@ -58,7 +58,16 @@ def _restore_completed_trials_from_csv(
 ) -> int:
     """Re-populate an in-memory Optuna study from a saved `study.trials_dataframe()` CSV."""
     df = pd.read_csv(csv_path)
-    if df.empty or "state" not in df.columns:
+    required_cols = {
+        "state",
+        "number",
+        "value",
+        "params_lr",
+        "params_batch_size",
+        "params_image_size",
+        "params_aug_strength",
+    }
+    if df.empty or not required_cols.issubset(df.columns):
         return 0
 
     completed = df[df["state"] == "COMPLETE"].sort_values("number")
@@ -105,6 +114,10 @@ def run_optuna_study(
 
     target_trials = int(n_trials if n_trials is not None else opt_cfg["n_trials"])
     epochs_per_trial = int(trial_epochs if trial_epochs is not None else opt_cfg["trial_epochs"])
+    if target_trials <= 0:
+        raise ValueError(f"n_trials must be positive, got {target_trials}.")
+    if epochs_per_trial <= 0:
+        raise ValueError(f"trial_epochs must be positive, got {epochs_per_trial}.")
     patience = int(opt_cfg.get("early_stopping_patience", 2))
 
     metrics_dir = resolve_path(cfg["paths"]["metrics_dir"])
@@ -300,6 +313,10 @@ def main() -> None:
     parser.add_argument("--trial-epochs", type=int, default=None, help="Max epochs per Optuna trial.")
     parser.add_argument("--force", action="store_true", help="Ignore existing Volume CSV and restart from 0.")
     args = parser.parse_args()
+    if args.n_trials is not None and args.n_trials <= 0:
+        parser.error("--n-trials must be a positive integer.")
+    if args.trial_epochs is not None and args.trial_epochs <= 0:
+        parser.error("--trial-epochs must be a positive integer.")
     run_optuna_study(
         n_trials=args.n_trials,
         trial_epochs=args.trial_epochs,

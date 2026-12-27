@@ -246,6 +246,19 @@ def train_and_evaluate(
     use_class_weights = bool(params.get("use_class_weights", train_cfg["use_class_weights"]))
     pretrained = bool(params.get("pretrained", True))
 
+    if epochs <= 0:
+        raise ValueError(f"epochs must be positive, got {epochs}.")
+    if lr <= 0:
+        raise ValueError(f"lr must be positive, got {lr}.")
+    if batch_size <= 0:
+        raise ValueError(f"batch_size must be positive, got {batch_size}.")
+    if image_size <= 0:
+        raise ValueError(f"image_size must be positive, got {image_size}.")
+    if not 0.0 <= aug_strength <= 1.0:
+        raise ValueError(f"aug_strength must be in [0.0, 1.0], got {aug_strength}.")
+    if patience <= 0:
+        raise ValueError(f"early_stopping_patience must be positive, got {patience}.")
+
     train_loader, val_loader, test_loader, class_weights = _build_loaders_for_params(
         cfg=cfg,
         image_size=image_size,
@@ -504,14 +517,24 @@ def main() -> None:
     cfg = load_config()
     params: dict[str, Any] = {"model_name": args.model}
     if args.epochs is not None:
+        if args.epochs <= 0:
+            parser.error("--epochs must be a positive integer.")
         params["epochs"] = args.epochs
     if args.lr is not None:
+        if args.lr <= 0:
+            parser.error("--lr must be positive.")
         params["lr"] = args.lr
     if args.batch_size is not None:
+        if args.batch_size <= 0:
+            parser.error("--batch-size must be a positive integer.")
         params["batch_size"] = args.batch_size
     if args.image_size is not None:
+        if args.image_size <= 0:
+            parser.error("--image-size must be a positive integer.")
         params["image_size"] = args.image_size
     if args.aug_strength is not None:
+        if not 0.0 <= args.aug_strength <= 1.0:
+            parser.error("--aug-strength must be between 0.0 and 1.0.")
         params["aug_strength"] = args.aug_strength
 
     ckpt_path = (
