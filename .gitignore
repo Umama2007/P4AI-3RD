@@ -11,6 +11,9 @@ data/
 mlruns/
 mlartifacts/
 outputs/
+*.log
+*.zip
+*.tar.gz
 
 # Model weights & checkpoints
 *.pt
@@ -30,6 +33,8 @@ __pycache__/
 *.py[cod]
 *$py.class
 .pytest_cache/
+.ruff_cache/
+.mypy_cache/
 .coverage
 htmlcov/
 *.egg-info/

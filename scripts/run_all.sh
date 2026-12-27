@@ -8,6 +8,12 @@ set -euo pipefail
 export PYTHONUTF8=1
 export MLFLOW_DISABLE_AGENT_HINT=1
 
+if [ ! -f ".env" ] && [ -z "${DATABRICKS_USER:-}" ]; then
+    echo "Error: Missing .env file (and DATABRICKS_USER is not set)." >&2
+    echo "Copy .env.example to .env and fill in your Databricks settings first." >&2
+    exit 1
+fi
+
 if [ -x ".venv/Scripts/python.exe" ]; then
     PYTHON_BIN=".venv/Scripts/python.exe"
 elif [ -x ".venv/bin/python" ]; then
