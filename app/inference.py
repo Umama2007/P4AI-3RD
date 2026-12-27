@@ -11,8 +11,9 @@ from __future__ import annotations
 
 import io
 import json
+import logging
+import math
 import os
-from pathlib import Path
 from typing import Any
 
 import mlflow.pytorch
@@ -24,6 +25,7 @@ from src.config import load_config, resolve_path
 from src.dataset import build_transforms
 from src.models import build_model
 
+logger = logging.getLogger(__name__)
 INDEX_TO_LABEL = {0: "undamaged", 1: "damaged"}
 PROTOTYPE_DISCLAIMER = "This is a research prototype and is not a certified road inspection."
 
@@ -39,6 +41,8 @@ class RoadDamagePredictor:
         disclaimer: str = PROTOTYPE_DISCLAIMER,
         model_source: str = "local",
     ) -> None:
+        if int(image_size) <= 0:
+            raise ValueError(f"image_size must be positive, got {image_size}.")
         self.device = device or torch.device("cpu")
         self.model = model.to(self.device).eval()
         self.image_size = int(image_size)
@@ -113,6 +117,8 @@ class RoadDamagePredictor:
 
         prob_undamaged = float(probs[0].item())
         prob_damaged = float(probs[1].item())
+        if not (math.isfinite(prob_undamaged) and math.isfinite(prob_damaged)):
+            raise RuntimeError("Model produced non-finite probability values.")
         pred_idx = int(torch.argmax(probs).item())
         label = INDEX_TO_LABEL[pred_idx]
         confidence = float(probs[pred_idx].item())
@@ -136,6 +142,7 @@ class RoadDamagePredictor:
             with Image.open(io.BytesIO(raw_bytes)) as img:
                 img.load()
                 return self.predict_pil(img)
-        except (UnidentifiedImageError, OSError) as exc:
+        except (UnidentifiedImageError, Image.DecompressionBombError, OSError) as exc:
+            logger.warning("Rejected invalid uploaded image: %s", exc)
             raise ValueError("Uploaded file is not a valid JPEG or PNG image.") from exc
 

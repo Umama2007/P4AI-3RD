@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+import html
+import logging
 from pathlib import Path
 from typing import Any, AsyncIterator
 
@@ -12,10 +14,12 @@ from fastapi.responses import HTMLResponse
 from app.inference import PROTOTYPE_DISCLAIMER, RoadDamagePredictor
 from src.config import load_config
 
+logger = logging.getLogger(__name__)
 ALLOWED_MIME_TYPES = {"image/jpeg", "image/jpg", "image/png"}
 
 
 def _render_html_page(max_mb: int, disclaimer: str) -> str:
+    safe_disclaimer = html.escape(disclaimer, quote=True)
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -157,7 +161,7 @@ def _render_html_page(max_mb: int, disclaimer: str) -> str:
       <p class="subtitle">PyTorch ResNet18 binary classifier trained on RDD2022 (JPG/PNG up to {max_mb} MB).</p>
 
       <div class="disclaimer" role="note">
-        &#9888;&#65039; {disclaimer}
+        &#9888;&#65039; {safe_disclaimer}
       </div>
 
       <form id="uploadForm" class="upload-box">
@@ -190,12 +194,19 @@ def _render_html_page(max_mb: int, disclaimer: str) -> str:
     const errorBox = document.getElementById('error');
     const submitBtn = document.getElementById('submitBtn');
 
+    let currentPreviewUrl = null;
+
     fileInput.addEventListener('change', () => {{
       const f = fileInput.files[0];
       resultBox.style.display = 'none';
       errorBox.style.display = 'none';
+      if (currentPreviewUrl) {{
+        URL.revokeObjectURL(currentPreviewUrl);
+        currentPreviewUrl = null;
+      }}
       if (f) {{
-        preview.src = URL.createObjectURL(f);
+        currentPreviewUrl = URL.createObjectURL(f);
+        preview.src = currentPreviewUrl;
         preview.style.display = 'inline-block';
       }} else {{
         preview.style.display = 'none';
@@ -259,7 +270,11 @@ def create_app(predictor: RoadDamagePredictor | None = None) -> FastAPI:
         if predictor is not None:
             application.state.predictor = predictor
         else:
-            application.state.predictor = RoadDamagePredictor.from_outputs(cfg=cfg)
+            try:
+                application.state.predictor = RoadDamagePredictor.from_outputs(cfg=cfg)
+            except FileNotFoundError as exc:
+                logger.error("Model artifacts missing on startup: %s", exc)
+                raise
         yield
 
     application = FastAPI(
