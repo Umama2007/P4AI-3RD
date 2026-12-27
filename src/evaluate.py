@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import argparse
 import json
-from pathlib import Path
 from typing import Any
 
 import mlflow
@@ -243,8 +242,13 @@ def run_full_comparison_and_evaluation(
 
     # Optional Unity Catalog model registration (recorded alongside Run ID)
     registered_version: str | None = None
+    reg_model_slug = (
+        str(cfg["databricks"].get("registered_model_name", "road-damage-classifier"))
+        .strip()
+        .replace("-", "_")
+    )
     uc_model_name = (
-        f"{cfg['databricks']['catalog']}.{cfg['databricks']['schema']}.road_damage_classifier"
+        f"{cfg['databricks']['catalog']}.{cfg['databricks']['schema']}.{reg_model_slug}"
     )
     try:
         mlflow.set_registry_uri("databricks-uc")

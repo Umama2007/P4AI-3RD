@@ -36,22 +36,46 @@ def resolve_path(relative_or_abs: str | Path) -> Path:
     return PROJECT_ROOT / path
 
 
+REQUIRED_CONFIG_SECTIONS: tuple[str, ...] = (
+    "project",
+    "paths",
+    "dataset",
+    "preprocessing",
+    "models",
+    "training",
+    "optuna",
+    "databricks",
+)
+
+
 def load_config(config_path: str | Path | None = None) -> dict[str, Any]:
-    """Load YAML configuration and overlay optional Unity Catalog env vars."""
+    """Load YAML configuration, validate required sections, and overlay env overrides."""
     target_path = resolve_path(config_path) if config_path else DEFAULT_CONFIG_PATH
     if not target_path.exists():
         raise FileNotFoundError(f"Configuration file not found: {target_path}")
 
     with target_path.open("r", encoding="utf-8") as handle:
-        cfg: dict[str, Any] = yaml.safe_load(handle)
+        loaded = yaml.safe_load(handle)
+
+    if not isinstance(loaded, dict):
+        raise ValueError(
+            f"Configuration file {target_path} must contain a YAML mapping, got {type(loaded).__name__}."
+        )
+    missing_sections = [sec for sec in REQUIRED_CONFIG_SECTIONS if sec not in loaded]
+    if missing_sections:
+        raise ValueError(
+            f"Configuration file {target_path} is missing required section(s): {', '.join(missing_sections)}."
+        )
+
+    cfg: dict[str, Any] = loaded
 
     # Allow environment variables to override Unity Catalog Volume coordinates.
     db_cfg = cfg.setdefault("databricks", {})
-    if os.getenv("CATALOG"):
+    if os.getenv("CATALOG", "").strip():
         db_cfg["catalog"] = os.environ["CATALOG"].strip()
-    if os.getenv("SCHEMA"):
+    if os.getenv("SCHEMA", "").strip():
         db_cfg["schema"] = os.environ["SCHEMA"].strip()
-    if os.getenv("VOLUME"):
+    if os.getenv("VOLUME", "").strip():
         db_cfg["volume"] = os.environ["VOLUME"].strip()
 
     return cfg
