@@ -36,7 +36,6 @@ from sklearn.model_selection import train_test_split
 
 from src.config import load_config, resolve_path
 from src.sync_outputs import (
-    download_file_from_volume,
     upload_file_to_volume,
     volume_file_exists,
 )
@@ -72,7 +71,7 @@ class RefreshingRemoteSlice(io.RawIOBase):
         with self._lock:
             now = time.monotonic()
             if self._signed_url is None or (now - self._signed_at) > self.url_ttl_seconds:
-                resp = requests.get(
+                resp = self.session.get(
                     self.figshare_url,
                     headers={"Range": "bytes=0-15"},
                     allow_redirects=True,
@@ -110,7 +109,7 @@ class RefreshingRemoteSlice(io.RawIOBase):
         abs_end = min(self.start + self.size - 1, abs_start + length - 1)
         for attempt in range(4):
             url = self._get_url()
-            resp = requests.get(
+            resp = self.session.get(
                 url,
                 headers={"Range": f"bytes={abs_start}-{abs_end}"},
                 timeout=45,
@@ -148,7 +147,10 @@ def parse_voc_xml_bytes(
         Dictionary with `filename`, `all_codes`, `damage_codes`, `other_codes`,
         `num_damage_boxes`, `label` (1=damaged, 0=undamaged), and `label_name`.
     """
-    root = ET.fromstring(xml_bytes)
+    try:
+        root = ET.fromstring(xml_bytes)
+    except ET.ParseError as exc:
+        raise ValueError(f"Invalid PASCAL VOC XML payload: {exc}") from exc
     filename = (root.findtext("filename") or "").strip()
 
     all_codes: list[str] = []
@@ -265,144 +267,146 @@ def download_and_audit_rdd2022_subset(cfg: dict[str, Any]) -> dict[str, Any]:
     valid_classes = set(cfg["dataset"]["damage_classes"])
     seed = int(cfg["project"]["seed"])
 
-    session = requests.Session()
-    probe = session.get(figshare_url, headers={"Range": "bytes=0-15"}, allow_redirects=True, timeout=30)
-    if probe.status_code != 206:
-        raise RuntimeError(f"Expected HTTP 206 Partial Content from Figshare, got {probe.status_code}")
-
-    outer_offsets: dict[str, tuple[int, int]] = {}
-    with RemoteZip(probe.url) as outer_zf:
-        for country in countries:
-            member = f"RDD2022/{country}.zip"
-            info = outer_zf.getinfo(member)
-            if info.compress_type != zipfile.ZIP_STORED:
-                raise RuntimeError(f"Inner archive {member} is compressed (type={info.compress_type}); cannot slice directly.")
-            hdr = session.get(
-                probe.url,
-                headers={"Range": f"bytes={info.header_offset}-{info.header_offset + 29}"},
-                timeout=30,
-            ).content
-            fn_len, ex_len = struct.unpack("<HH", hdr[26:30])
-            outer_offsets[country] = (info.header_offset + 30 + fn_len + ex_len, info.file_size)
-
     global_damage_counter: Counter[str] = Counter()
     global_other_counter: Counter[str] = Counter()
     country_audits: dict[str, Any] = {}
     extracted_records: list[dict[str, Any]] = []
 
-    for country in countries:
-        start_byte, byte_len = outer_offsets[country]
-        print(f"\n[{country}] Streaming XML annotations via HTTP Range ({byte_len / 1e6:.1f} MB inner archive)...")
-        rslice = RefreshingRemoteSlice(session, figshare_url, start_byte, byte_len)
-        buffered = io.BufferedReader(rslice, buffer_size=65536)
+    with requests.Session() as session:
+        probe = session.get(figshare_url, headers={"Range": "bytes=0-15"}, allow_redirects=True, timeout=30)
+        if probe.status_code != 206:
+            raise RuntimeError(f"Expected HTTP 206 Partial Content from Figshare, got {probe.status_code}")
 
-        with zipfile.ZipFile(buffered) as zf:
-            names = zf.namelist()
-            train_img_entries = {Path(n).stem: n for n in names if "/train/images/" in n and n.lower().endswith(".jpg")}
-            train_xml_entries = {Path(n).stem: n for n in names if "/train/annotations/xmls/" in n and n.lower().endswith(".xml")}
-            test_img_entries = [n for n in names if "/test/images/" in n and n.lower().endswith(".jpg")]
+        outer_offsets: dict[str, tuple[int, int]] = {}
+        with RemoteZip(probe.url) as outer_zf:
+            for country in countries:
+                member = f"RDD2022/{country}.zip"
+                info = outer_zf.getinfo(member)
+                if info.compress_type != zipfile.ZIP_STORED:
+                    raise RuntimeError(
+                        f"Inner archive {member} is compressed (type={info.compress_type}); cannot slice directly."
+                    )
+                hdr = session.get(
+                    probe.url,
+                    headers={"Range": f"bytes={info.header_offset}-{info.header_offset + 29}"},
+                    timeout=30,
+                ).content
+                fn_len, ex_len = struct.unpack("<HH", hdr[26:30])
+                outer_offsets[country] = (info.header_offset + 30 + fn_len + ex_len, info.file_size)
 
-            # Audit ALL ground-truth train XMLs in this country
-            xml_blobs = _batch_read_zip_entries(rslice, zf, list(train_xml_entries.values()))
+        for country in countries:
+            start_byte, byte_len = outer_offsets[country]
+            print(f"\n[{country}] Streaming XML annotations via HTTP Range ({byte_len / 1e6:.1f} MB inner archive)...")
+            rslice = RefreshingRemoteSlice(session, figshare_url, start_byte, byte_len)
+            buffered = io.BufferedReader(rslice, buffer_size=65536)
 
-            country_rows: list[dict[str, Any]] = []
-            country_damage_counts: Counter[str] = Counter()
-            country_other_counts: Counter[str] = Counter()
-            train_imgs_without_xml = 0
+            with zipfile.ZipFile(buffered) as zf:
+                names = zf.namelist()
+                train_img_entries = {Path(n).stem: n for n in names if "/train/images/" in n and n.lower().endswith(".jpg")}
+                train_xml_entries = {Path(n).stem: n for n in names if "/train/annotations/xmls/" in n and n.lower().endswith(".xml")}
+                test_img_entries = [n for n in names if "/test/images/" in n and n.lower().endswith(".jpg")]
 
-            for stem, img_entry in sorted(train_img_entries.items()):
-                xml_entry = train_xml_entries.get(stem)
-                if xml_entry is None:
-                    train_imgs_without_xml += 1
-                    continue
-                parsed = parse_voc_xml_bytes(xml_blobs[xml_entry], valid_classes)
-                country_damage_counts.update(parsed["damage_codes"])
-                country_other_counts.update(parsed["other_codes"])
-                global_damage_counter.update(parsed["damage_codes"])
-                global_other_counter.update(parsed["other_codes"])
+                # Audit ALL ground-truth train XMLs in this country
+                xml_blobs = _batch_read_zip_entries(rslice, zf, list(train_xml_entries.values()))
 
-                country_rows.append(
-                    {
-                        "stem": stem,
-                        "img_entry": img_entry,
-                        "xml_entry": xml_entry,
-                        "xml_bytes": xml_blobs[xml_entry],
-                        "country": country,
-                        "label": parsed["label"],
-                        "label_name": parsed["label_name"],
-                        "num_damage_boxes": parsed["num_damage_boxes"],
-                        "damage_codes": ";".join(parsed["damage_codes"]),
-                    }
-                )
+                country_rows: list[dict[str, Any]] = []
+                country_damage_counts: Counter[str] = Counter()
+                country_other_counts: Counter[str] = Counter()
+                train_imgs_without_xml = 0
 
-            full_df = pd.DataFrame(country_rows)
-            n_damaged_full = int((full_df["label"] == 1).sum())
-            n_undamaged_full = int((full_df["label"] == 0).sum())
+                for stem, img_entry in sorted(train_img_entries.items()):
+                    xml_entry = train_xml_entries.get(stem)
+                    if xml_entry is None:
+                        train_imgs_without_xml += 1
+                        continue
+                    parsed = parse_voc_xml_bytes(xml_blobs[xml_entry], valid_classes)
+                    country_damage_counts.update(parsed["damage_codes"])
+                    country_other_counts.update(parsed["other_codes"])
+                    global_damage_counter.update(parsed["damage_codes"])
+                    global_other_counter.update(parsed["other_codes"])
 
-            # Deterministically sample stratified subset for laptop CPU feasibility
-            if max_per_country and len(full_df) > max_per_country:
-                sampled_df, _ = train_test_split(
-                    full_df,
-                    train_size=max_per_country,
-                    stratify=full_df["label"],
-                    random_state=seed,
-                )
-                sampled_df = sampled_df.sort_values("stem").reset_index(drop=True)
-            else:
-                sampled_df = full_df
+                    country_rows.append(
+                        {
+                            "stem": stem,
+                            "img_entry": img_entry,
+                            "xml_entry": xml_entry,
+                            "xml_bytes": xml_blobs[xml_entry],
+                            "country": country,
+                            "label": parsed["label"],
+                            "label_name": parsed["label_name"],
+                            "num_damage_boxes": parsed["num_damage_boxes"],
+                            "damage_codes": ";".join(parsed["damage_codes"]),
+                        }
+                    )
 
-            country_img_dir = raw_dir / country / "train" / "images"
-            country_xml_dir = raw_dir / country / "train" / "annotations" / "xmls"
-            country_img_dir.mkdir(parents=True, exist_ok=True)
-            country_xml_dir.mkdir(parents=True, exist_ok=True)
+                full_df = pd.DataFrame(country_rows)
+                n_damaged_full = int((full_df["label"] == 1).sum())
+                n_undamaged_full = int((full_df["label"] == 0).sum())
 
-            missing_entries: list[str] = []
-            for row in sampled_df.itertuples(index=False):
-                local_img = country_img_dir / f"{row.stem}.jpg"
-                local_xml = country_xml_dir / f"{row.stem}.xml"
-                if not local_xml.exists():
-                    local_xml.write_bytes(row.xml_bytes)
-                if not local_img.exists():
-                    missing_entries.append(row.img_entry)
+                # Deterministically sample stratified subset for laptop CPU feasibility
+                if max_per_country and len(full_df) > max_per_country:
+                    sampled_df, _ = train_test_split(
+                        full_df,
+                        train_size=max_per_country,
+                        stratify=full_df["label"],
+                        random_state=seed,
+                    )
+                    sampled_df = sampled_df.sort_values("stem").reset_index(drop=True)
+                else:
+                    sampled_df = full_df
 
-            if missing_entries:
-                print(f"[{country}] Downloading {len(missing_entries)} sampled road images via HTTP Range...", flush=True)
-                img_blobs = _batch_read_zip_entries(
-                    rslice,
-                    zf,
-                    missing_entries,
-                    max_gap_bytes=512 * 1024,
-                    max_batch_bytes=8 * 1024 * 1024,
-                )
-                for entry_name, img_bytes in img_blobs.items():
-                    (country_img_dir / f"{Path(entry_name).stem}.jpg").write_bytes(img_bytes)
+                country_img_dir = raw_dir / country / "train" / "images"
+                country_xml_dir = raw_dir / country / "train" / "annotations" / "xmls"
+                country_img_dir.mkdir(parents=True, exist_ok=True)
+                country_xml_dir.mkdir(parents=True, exist_ok=True)
 
-            for row in sampled_df.itertuples(index=False):
-                rel_img_path = Path("data") / "raw" / country / "train" / "images" / f"{row.stem}.jpg"
-                extracted_records.append(
-                    {
-                        "image_path": rel_img_path.as_posix(),
-                        "label": int(row.label),
-                        "label_name": str(row.label_name),
-                        "country": str(country),
-                        "num_damage_boxes": int(row.num_damage_boxes),
-                        "damage_codes": str(row.damage_codes),
-                    }
-                )
+                missing_entries: list[str] = []
+                for row in sampled_df.itertuples(index=False):
+                    local_img = country_img_dir / f"{row.stem}.jpg"
+                    local_xml = country_xml_dir / f"{row.stem}.xml"
+                    if not local_xml.exists():
+                        local_xml.write_bytes(row.xml_bytes)
+                    if not local_img.exists():
+                        missing_entries.append(row.img_entry)
 
-            country_audits[country] = {
-                "full_train_images": len(train_img_entries),
-                "full_train_xmls": len(train_xml_entries),
-                "train_images_missing_xml": train_imgs_without_xml,
-                "unannotated_competition_test_images_excluded": len(test_img_entries),
-                "full_train_damaged": n_damaged_full,
-                "full_train_undamaged": n_undamaged_full,
-                "sampled_total": len(sampled_df),
-                "sampled_damaged": int((sampled_df["label"] == 1).sum()),
-                "sampled_undamaged": int((sampled_df["label"] == 0).sum()),
-                "damage_code_box_counts_full": dict(sorted(country_damage_counts.items())),
-                "non_target_code_box_counts_full": dict(sorted(country_other_counts.items())),
-            }
+                if missing_entries:
+                    print(f"[{country}] Downloading {len(missing_entries)} sampled road images via HTTP Range...", flush=True)
+                    img_blobs = _batch_read_zip_entries(
+                        rslice,
+                        zf,
+                        missing_entries,
+                        max_gap_bytes=512 * 1024,
+                        max_batch_bytes=8 * 1024 * 1024,
+                    )
+                    for entry_name, img_bytes in img_blobs.items():
+                        (country_img_dir / f"{Path(entry_name).stem}.jpg").write_bytes(img_bytes)
+
+                for row in sampled_df.itertuples(index=False):
+                    rel_img_path = Path("data") / "raw" / country / "train" / "images" / f"{row.stem}.jpg"
+                    extracted_records.append(
+                        {
+                            "image_path": rel_img_path.as_posix(),
+                            "label": int(row.label),
+                            "label_name": str(row.label_name),
+                            "country": str(country),
+                            "num_damage_boxes": int(row.num_damage_boxes),
+                            "damage_codes": str(row.damage_codes),
+                        }
+                    )
+
+                country_audits[country] = {
+                    "full_train_images": len(train_img_entries),
+                    "full_train_xmls": len(train_xml_entries),
+                    "train_images_missing_xml": train_imgs_without_xml,
+                    "unannotated_competition_test_images_excluded": len(test_img_entries),
+                    "full_train_damaged": n_damaged_full,
+                    "full_train_undamaged": n_undamaged_full,
+                    "sampled_total": len(sampled_df),
+                    "sampled_damaged": int((sampled_df["label"] == 1).sum()),
+                    "sampled_undamaged": int((sampled_df["label"] == 0).sum()),
+                    "damage_code_box_counts_full": dict(sorted(country_damage_counts.items())),
+                    "non_target_code_box_counts_full": dict(sorted(country_other_counts.items())),
+                }
 
     return {
         "records_df": pd.DataFrame(extracted_records),
@@ -425,16 +429,14 @@ def create_splits(
     Returns:
         `(train_df, val_df, test_df, split_strategy_description)`
     """
+    if train_ratio <= 0 or val_ratio <= 0 or test_ratio <= 0:
+        raise ValueError("Each split ratio (train, val, test) must be strictly positive.")
     if abs((train_ratio + val_ratio + test_ratio) - 1.0) > 1e-6:
         raise ValueError("Split ratios must sum to 1.0")
 
     unique_countries = sorted(df["country"].unique().tolist()) if "country" in df.columns else ["unknown"]
 
     if len(unique_countries) >= min_countries_for_country_split:
-        # Assign whole countries to train / val / test so road frames from the same survey
-        # never cross splits, picking the assignment closest to 70/15/15 with both classes present.
-        n_c = len(unique_countries)
-        rng_countries = list(unique_countries)
         # Deterministic assignment: largest ~70% countries to train, remaining split between val & test
         counts = df.groupby("country").size().sort_values(ascending=False)
         ordered = counts.index.tolist()

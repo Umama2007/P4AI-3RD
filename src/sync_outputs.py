@@ -12,8 +12,8 @@ Viva note:
 from __future__ import annotations
 
 import argparse
-import io
 import json
+import logging
 import shutil
 from pathlib import Path
 from typing import Any
@@ -24,6 +24,8 @@ from databricks.sdk.errors import NotFound
 
 from src.config import get_volume_path, load_config, resolve_path
 from src.databricks_setup import get_workspace_client
+
+logger = logging.getLogger(__name__)
 
 
 def volume_file_exists(
@@ -188,8 +190,8 @@ def download_final_artifacts(
                 artifact_uri=f"runs:/{resolved_run_id}/{artifact_name}",
                 dst_path=str(metrics_dir),
             )
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Optional MLflow artifact '%s' unavailable: %s", artifact_name, exc)
 
     # 3. Also pull final weights & comparison tables from Unity Catalog Volume if present
     models_subdir = cfg["databricks"]["volume_subdirs"]["models"]
