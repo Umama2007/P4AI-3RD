@@ -37,7 +37,7 @@
 20. [Frequently Asked Questions](#20-frequently-asked-questions)
 21. [Simple Technical Glossary](#21-simple-technical-glossary)
 22. [Contributors and Acknowledgements](#22-contributors-and-acknowledgements)
-23. [License](#23-license)
+
 
 ---
 
@@ -539,8 +539,4 @@ Then open **`http://127.0.0.1:7860`** in your browser. (API docs are also availa
 - **Dataset:** **RDD2022** (*Multi-National Road Damage Dataset*, CRDDC'2022) by Sekilab / Arya et al., hosted on Figshare under **CC BY 4.0** — DOI: [`10.6084/m9.figshare.21431547.v1`](https://doi.org/10.6084/m9.figshare.21431547).
 - **Frameworks & Tools:** PyTorch, Torchvision (`IMAGENET1K_V1` pretrained `ResNet18`), Optuna, MLflow, Databricks SDK & Unity Catalog, FastAPI, scikit-learn, and `pytest`.
 
----
 
-## 23. License
-
-No `LICENSE` file is currently included in this repository. All code is shared as a student research prototype pending an explicit license choice. The **RDD2022 dataset** itself is licensed separately under **Creative Commons Attribution 4.0 International (CC BY 4.0)**.
